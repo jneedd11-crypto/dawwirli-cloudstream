@@ -13,7 +13,23 @@ class DawwirliProvider : MainAPI() {
     override val hasMainPage = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
-    override val mainPage = mainPageOf("home" to "الرئيسية")
+    // data = معرّف|النوع|معرّف بديل (يُستخدم إن لم يرجع الأول أعمالاً)
+    override val mainPage = mainPageOf(
+        "home" to "الرئيسية",
+        "b~437|movies|" to "أفضل ٥٠٠ فيلم عالميًّا",
+        "mv-arabic|mixed|b~1448" to "أفلام عربية جديدة",
+        "sr-arabic|mixed|1536" to "مسلسلات عربية تعرض الآن",
+        "mv-foreign|mixed|913" to "أفلام أجنبية جديدة",
+        "sr-foreign|mixed|1537" to "مسلسلات أجنبية تعرض الآن",
+        "b~1435|movies|" to "أفلام تركية",
+        "row6|series|1547" to "مسلسلات تركية مترجمة",
+        "row7|series|b~1304" to "مسلسلات تركية مدبلجة",
+        "row8|movies|b~428" to "أفلام أنمي",
+        "row9|series|1552" to "مسلسلات أنمي",
+        "b~1430|movies|" to "أفلام هندية",
+        "row11|series|1548" to "مسلسلات آسيوية وكورية",
+        "mv-cinema|mixed|a~906" to "بالسينما الآن"
+    )
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
@@ -42,10 +58,10 @@ class DawwirliProvider : MainAPI() {
         null
     }
 
-    private fun JSONObject.toSearch(): SearchResponse? {
+    private fun JSONObject.toSearch(defaultKind: String = ""): SearchResponse? {
         val id = optString("id")
         if (id.isBlank()) return null
-        val kind = optString("kind").ifBlank { optString("_kind") }
+        val kind = optString("kind").ifBlank { optString("_kind") }.ifBlank { defaultKind }
         val title = clean(optString("name")).ifBlank { return null }
         val poster = fixUrl2(optString("poster").ifBlank { optString("cover") })
         val data = "${if (kind == "series") "series" else "movie"}|$id|${optString("ext")}"
@@ -56,29 +72,56 @@ class DawwirliProvider : MainAPI() {
         }
     }
 
-    private fun JSONArray?.toSearchList(): List<SearchResponse> {
+    private fun JSONArray?.toSearchList(defaultKind: String = ""): List<SearchResponse> {
         if (this == null) return emptyList()
-        return (0 until length()).mapNotNull { optJSONObject(it)?.toSearch() }
+        return (0 until length()).mapNotNull { optJSONObject(it)?.toSearch(defaultKind) }
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
-        if (page > 1) return null
-        val d = getJson("/api/ar/home") ?: return null
-        val lists = ArrayList<HomePageList>()
+        // الصفحة الرئيسية: المميّز + الصفوف التي ليس لها صفحة «عرض الكل» مستقلة
+        if (request.data == "home") {
+            if (page > 1) return null
+            val d = getJson("/api/ar/home") ?: return null
+            val lists = ArrayList<HomePageList>()
 
-        d.optJSONArray("hero").toSearchList().takeIf { it.isNotEmpty() }
-            ?.let { lists.add(HomePageList("مميّز", it)) }
+            d.optJSONArray("hero").toSearchList().takeIf { it.isNotEmpty() }
+                ?.let { lists.add(HomePageList("مميّز", it)) }
 
-        val rows = d.optJSONArray("rows")
-        if (rows != null) {
-            for (i in 0 until rows.length()) {
-                val r = rows.optJSONObject(i) ?: continue
-                val items = r.optJSONArray("items").toSearchList()
-                if (items.isNotEmpty()) lists.add(HomePageList(r.optString("title", "..."), items))
+            val rows = d.optJSONArray("rows")
+            if (rows != null) {
+                for (i in 0 until rows.length()) {
+                    val r = rows.optJSONObject(i) ?: continue
+                    if (!r.isNull("catId")) continue
+                    val items = r.optJSONArray("items").toSearchList()
+                    if (items.isNotEmpty()) lists.add(HomePageList(r.optString("title", "..."), items))
+                }
             }
+            if (lists.isEmpty()) return null
+            return newHomePageResponse(lists, hasNext = false)
         }
-        if (lists.isEmpty()) return null
-        return newHomePageResponse(lists, hasNext = false)
+
+        // بقية الأقسام: صفحات /api/cat مع عرض المزيد
+        val p = request.data.split("|")
+        val id = p.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return null
+        val kind = p.getOrNull(1).orEmpty().ifBlank { "mixed" }
+        val alt = p.getOrNull(2).orEmpty()
+        val defKind = when (kind) {
+            "series" -> "series"
+            "movies" -> "movie"
+            else -> ""
+        }
+
+        var d = getJson("/api/cat?id=${enc(id)}&kind=${enc(kind)}&page=$page")
+        var items = d?.optJSONArray("items")
+        if ((items == null || items.length() == 0) && alt.isNotBlank()) {
+            val altKind = if (kind == "series") "series" else "movies"
+            d = getJson("/api/cat?id=${enc(alt)}&kind=${enc(altKind)}&page=$page")
+            items = d?.optJSONArray("items")
+        }
+        val list = items.toSearchList(defKind)
+        if (list.isEmpty()) return null
+        val hasNext = (d?.optInt("pages", 0) ?: 0) > page
+        return newHomePageResponse(listOf(HomePageList(request.name, list)), hasNext = hasNext)
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
@@ -164,7 +207,7 @@ class DawwirliProvider : MainAPI() {
             )
         }
 
-        // 1) نسخة mp4 بديلة جاهزة لنفس العمل (إن وُجدت) — أسرع خيار
+        // 1) نسخة mp4 بديلة جاهزة لنفس العمل (إن وُجدت)
         val alt = getJson("/api/altsource?$q")?.optJSONObject("alt")
         val altId = alt?.optString("id").orEmpty()
         if (alt != null && altId.isNotBlank()) {
@@ -172,14 +215,14 @@ class DawwirliProvider : MainAPI() {
             add("mp4 بديل", "$mainUrl/vod?kind=$kind&id=${enc(altId)}&ext=${enc(altExt)}", ExtractorLinkType.VIDEO)
         }
 
-        // 2) الرابط المباشر (mp4) أو النسخة المخزّنة (غير mp4)
+        // 2) الرابط المباشر (mp4) أو الملف الأصلي (غير mp4)
         if (isMp4) {
             add("mp4", "$mainUrl/vod?$q", ExtractorLinkType.VIDEO)
         } else {
-                        add("أصلي $ext", "$mainUrl/raw?$q", ExtractorLinkType.VIDEO)
+            add("أصلي $ext", "$mainUrl/raw?$q", ExtractorLinkType.VIDEO)
         }
 
-        // 3) بثّ HLS يحوّله الخادم (نفس ما يستخدمه مشغّل الموقع لملفات mkv)
+        // 3) بثّ HLS يحوّله الخادم
         add("HLS", "$mainUrl/hlsvod/${kind}_${id}_$ext/master.m3u8", ExtractorLinkType.M3U8)
         return true
     }

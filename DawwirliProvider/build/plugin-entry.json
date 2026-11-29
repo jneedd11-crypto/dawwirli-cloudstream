@@ -1,0 +1,14 @@
+{
+    "fileHash": "sha256-77b9b75e6e55bcb29c2126a8dc3ec60ae0bd329ad5a0bb545a65288734117b85",
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/jneedd11-crypto/dawwirli-cloudstream",
+    "fileSize": 20661,
+    "status": 3,
+    "authors": [
+        
+    ],
+    "version": -1,
+    "internalName": "DawwirliProvider",
+    "url": "https://raw.githubusercontent.com/jneedd11-crypto/dawwirli-cloudstream/builds/DawwirliProvider.cs3",
+    "name": "DawwirliProvider"
+}
